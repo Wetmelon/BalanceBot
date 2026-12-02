@@ -107,7 +107,8 @@ constexpr double kVmax     = 0.5;                 // [m/s]
 constexpr double kThetaMax = damp::deg2rad(6.0);  // [rad]
 constexpr double kOmegaMax = 0.09;                // [rad/s]
 
-inline constexpr float kLeanMax = 0.26f;  ///< [rad] 15°: the most lean position, speed and the integral may ask for
+inline constexpr float  kLeanMax      = 0.26f;  ///< [rad] 15°: the most lean position, speed and the integral may ask for
+inline constexpr double kIntegralLean = 0.14;   ///< [rad] 8°: the most of it the integral, or the OFLQG's and OFMPC's d̂₁, may hold
 
 inline constexpr damp::design::LQRWeights kPitchWeights{
     .Q = damp::diag(
@@ -119,8 +120,7 @@ inline constexpr damp::design::LQRWeights kPitchWeights{
     .R = {3.2},  // τ 0.56 N·m
 };
 // The lean p, v and ∫p (states 0, 1, then the integrator, 4) ask for is capped at kLeanMax: uncapped, a bot held off its reference leans on until it falls.
-inline constexpr damp::DemandLimit            kPitchLean{.state = 2, .outer = {0, 1, 4}, .lower = -(double)(kLeanMax), .upper = (double)(kLeanMax)};
-inline constexpr damp::design::IntegralAction kPitchIntegral{.Q = 200.0, .outputs = {0}};  // ∫p 0.07 m·s
+inline constexpr damp::DemandLimit kPitchLean{.state = 2, .outer = {0, 1, 4}, .lower = -(double)(kLeanMax), .upper = (double)(kLeanMax)};
 
 inline constexpr damp::design::LQRWeights kYawWeights{
     .Q = damp::diag(25.0, 1.0),  // ψ 0.2 rad, ψ̇ 1 rad/s
@@ -148,7 +148,7 @@ inline constexpr auto kYawDesign = damp::design::state_feedback(yaw_plant(kBot),
 /// a sticky drivetrain), acting at once; d₁ the CoM's upright [rad], off the IMU's by a mount error or a load.
 [[nodiscard]] constexpr auto pitch_disturbance(const Nameplate& n) {
     const auto s = pitch_plant(n);
-    return damp::design::DisturbanceModel<4, 4, 2, 1>{.Bd = damp::hcat(s.B, -s.A.col(2)), .outputs = {0}};  // d₁: gravity pulls toward θ = d₁
+    return damp::design::CustomDisturbance<4, 4, 2, 1>{.Bd = damp::hcat(s.B, -s.A.col(2)), .outputs = {0}};  // d₁: gravity pulls toward θ = d₁
 }
 
 /// Process densities [x²/s], reading variances [y²], the disturbances' walks [d²/s]: guesses.
@@ -166,11 +166,24 @@ inline constexpr damp::design::LQRWeights kPitchFilterCost{
 };
 inline constexpr damp::DemandLimit kPitchFilterLean{.state = 2, .outer = {0, 1}, .lower = -(double)(kLeanMax), .upper = (double)(kLeanMax)};
 
+/// [N·m, rad] the most d̂ the OFLQG or OFMPC holds: past it, a wall reads as a disturbance to lean on.
+inline constexpr damp::design::DisturbanceLimits kDisturbanceLim{.lower = {-2.0, -kIntegralLean}, .upper = {2.0, kIntegralLean}};
+
 #if BOT_PITCH_LAW == 0
-inline constexpr auto kPitchLQI = damp::design::state_feedback(pitch_plant(kBot), kTs, kPitchWeights, kPitchTorqueLim, kPitchLean, kPitchIntegral, damp::InputDelay<kDelayTicks>{kDelay});
+/// The LQI, ∫p 0.07 m·s, with ξ bounded so the integral holds at most kIntegralLean of the lean. The
+/// bound reads the gains, which it does not change, so the design runs once without it.
+[[nodiscard]] constexpr auto pitch_lqi_design() {
+    const auto lqi = [](const auto& integral) {
+        return damp::design::state_feedback(pitch_plant(kBot), kTs, kPitchWeights, kPitchTorqueLim, kPitchLean, integral, damp::InputDelay<kDelayTicks>{kDelay});
+    };
+    const auto   free = lqi(damp::design::IntegralAction{.Q = 200.0, .outputs = {0}});
+    const double xi   = damp::abs(free.state_gain()(0, 2)) * kIntegralLean / damp::abs(free.integral_gain()(0, 0));
+    return lqi(damp::design::IntegralAction{.Q = 200.0, .limits = {.lower = {-xi}, .upper = {xi}}, .outputs = {0}});
+}
+inline constexpr auto kPitchLQI = pitch_lqi_design();
 #elif BOT_PITCH_LAW == 1
 inline constexpr auto kPitchOFLQG = damp::design::state_feedback(
-    pitch_plant(kBot), kTs, kPitchFilterCost, kPitchTorqueLim, kPitchFilterLean, kPitchNoise, pitch_disturbance(kBot), damp::InputDelay<kDelayTicks>{kDelay}
+    pitch_plant(kBot), kTs, kPitchFilterCost, kPitchTorqueLim, kPitchFilterLean, kPitchNoise, pitch_disturbance(kBot), kDisturbanceLim, damp::InputDelay<kDelayTicks>{kDelay}
 );
 #elif BOT_PITCH_LAW == 2
 // The OFMPC on the OFLQG's plant, noise, disturbance model and delay: p held at r, about the point
@@ -192,14 +205,13 @@ inline constexpr double kSpeedMargin  = 1.0;  ///< [m/s] the most the bot may ru
     for (size_t i = 0; i < 4; ++i) {
         w.Qy(i, i) = kPitchFilterCost.Q(i, i) * square(s[i]);
     }
-    w.Qy_terminal = w.Qy;
-    w.Ru          = kPitchFilterCost.R * square(s_u);
-    w.Rdu         = 0.3 * kTs * square(s_u);  // 0.3 per (N·m)² a torque step: less buzzes at the lean limit
+    w.Ru  = kPitchFilterCost.R * square(s_u);
+    w.Rdu = 0.3 * kTs * square(s_u);  // 0.3 per (N·m)² a torque step: less buzzes at the lean limit
 
     return damp::design::mpc<kHorizon, kMoves>(
         pitch_plant(kBot), kTs, w, damp::design::InputLimits{.lower = {-tau}, .upper = {tau}},
-        damp::design::OutputLimits{.outputs = {1, 2}, .lower = {-kSpeedMargin, -lean}, .upper = {kSpeedMargin, lean}}, damp::design::DareCost{},
-        damp::design::QPIterations{kQpIterations}, kPitchNoise, pitch_disturbance(kBot), damp::InputDelay<kDelayTicks>{kDelay}
+        damp::design::OutputLimits{.outputs = {1, 2}, .lower = {-kSpeedMargin, -lean}, .upper = {kSpeedMargin, lean}},
+        damp::design::QPIterations{kQpIterations}, kPitchNoise, pitch_disturbance(kBot), kDisturbanceLim, damp::InputDelay<kDelayTicks>{kDelay}
     );
 }
 inline constexpr auto kPitchOFMPC = pitch_mpc_design();

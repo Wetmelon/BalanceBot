@@ -27,11 +27,7 @@ inline constexpr float kEngageTime    = 2.0f;    ///< [s] ... this long, the bot
 inline constexpr float kTipTilt       = 0.52f;   ///< [rad] 30°: past this it has fallen, motors off
 inline constexpr float kLeash         = 0.3f;    ///< [m] position error the reference may lag a push by
 inline constexpr float kYawLeash      = 0.5f;    ///< [rad] heading error the reference may lag by
-inline constexpr float kIntegralLean  = 0.14f;   ///< [rad] 8°: the most lean the integral may hold
 inline constexpr float kCommandCutoff = 0.5f;    ///< [Hz] low-pass on the speed and yaw-rate commands
-
-/// [N·m, rad] the most d̂ the OFLQG or OFMPC holds: past it, a wall reads as a disturbance to lean on.
-inline constexpr damp::Bounds<2, float> kDisturbanceLim{.lower = {-2.0f, -kIntegralLean}, .upper = {2.0f, kIntegralLean}};
 
 /// [rad] IMU pitch with the CoM over the axle: balance the bot by hand and read the telemetry.
 inline constexpr float kPitchTrim = 0.004f;
@@ -78,13 +74,6 @@ class Balancer {
     /// Hold the pose the bot is in: references at the measurement, integrators and filters cleared.
     constexpr void engage(const Measurement& m) {
         pitch_.reset();
-        auto lim = pitch_.limits();
-#if BOT_PITCH_LAW == 0
-        lim.integral = {.lower = {-kXiMax}, .upper = {kXiMax}};
-#else
-        lim.disturbance = kDisturbanceLim;
-#endif
-        static_cast<void>(pitch_.set_limits(lim));  // finite constants, lower below upper: taken
 #if BOT_PITCH_LAW != 0
         pitch_.estimator.reset({0.0f, 0.0f, m.pitch, 0.0f, 0.0f, 0.0f, 0.0f});  // at rest leaning θ, no torque in flight, d̂ = 0
         p0_ = position(m);
@@ -114,7 +103,7 @@ class Balancer {
 
 #if BOT_PITCH_LAW == 1
         pitch_.update({p - p0_, v, m.pitch, m.pitch_rate});
-        const float tau = pitch_.control(0.0f, {p_ref_ - p0_, speed}, {})(0);
+        const float tau = pitch_.control(0.0f, {p_ref_ - p0_, speed, 0.0f, 0.0f}, {})(0);
 #elif BOT_PITCH_LAW == 2
         // As the OFLQG, in one step: the readings from where it engaged, the planned point the
         // feedforward. Its speed limit is absolute, so it moves with the command.
@@ -122,10 +111,10 @@ class Balancer {
         lim.output.lower(0) = speed - (float)(kSpeedMargin);
         lim.output.upper(0) = speed + (float)(kSpeedMargin);
         static_cast<void>(pitch_.set_limits(lim));  // finite, lower below upper: taken
-        const float tau = pitch_.step(0.0f, {p_ref_ - p0_, speed}, {}, {p - p0_, v, m.pitch, m.pitch_rate})(0);
+        const float tau = pitch_.step(0.0f, {p_ref_ - p0_, speed, 0.0f, 0.0f}, {}, {p - p0_, v, m.pitch, m.pitch_rate})(0);
 #else
         pitch_.update({p, v, m.pitch, m.pitch_rate});
-        const float tau = pitch_.control(p_ref_, {p_ref_, speed}, {})(0);
+        const float tau = pitch_.control(p_ref_, {p_ref_, speed, 0.0f, 0.0f}, {})(0);
 #endif
         yaw_.update({psi, psi_rate});
         const float dtau = yaw_.control(psi_ref_, {psi_ref_, yaw_rate}, {})(0);
@@ -166,13 +155,11 @@ class Balancer {
 
    private:
 #if BOT_PITCH_LAW == 0
-    /// The most of the lean the integral may hold, kIntegralLean, as a bound on ξ.
-    static constexpr float      kXiMax = damp::abs((float)(kPitchLQI.state_gain()(0, 2))) * kIntegralLean / damp::abs((float)(kPitchLQI.integral_gain()(0, 0)));
     damp::Law<kPitchLQI, float> pitch_{};
 #elif BOT_PITCH_LAW == 1
     damp::Law<kPitchOFLQG, float> pitch_{};
 #else
-    damp::Law<kPitchOFMPC, float> pitch_{};
+    damp::Law<kPitchOFMPC, float>::Tunable pitch_{};  // its tick moves the speed limit
 #endif
 #if BOT_PITCH_LAW != 0
     float p0_ = 0.0f;  ///< [m] where it engaged: the OFLQG's and OFMPC's p is from here
