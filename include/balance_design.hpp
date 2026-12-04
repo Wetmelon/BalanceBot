@@ -148,14 +148,17 @@ inline constexpr auto kYawDesign = damp::design::state_feedback(yaw_plant(kBot),
 /// a sticky drivetrain), acting at once; d₁ the CoM's upright [rad], off the IMU's by a mount error or a load.
 [[nodiscard]] constexpr auto pitch_disturbance(const Nameplate& n) {
     const auto s = pitch_plant(n);
-    return damp::design::CustomDisturbance<4, 4, 2, 1>{.Bd = damp::hcat(s.B, -s.A.col(2)), .outputs = {0}};  // d₁: gravity pulls toward θ = d₁
+    return damp::design::CustomDisturbance{
+        .Bd      = damp::hcat(s.B, -s.A.col(2)),  // d₁: gravity pulls toward θ = d₁
+        .outputs = {0},
+        .walk    = damp::diag(square(0.3), square(0.02)),  // [d²/s] 0.3 N·m, 1.1° in a second: guesses
+    };
 }
 
-/// Process densities [x²/s], reading variances [y²], the disturbances' walks [d²/s]: guesses.
+/// Process densities [x²/s], reading variances [y²]: guesses.
 inline constexpr damp::design::KalmanNoise kPitchNoise{
-    .process     = damp::diag(1e-6, 1e-2, 1e-6, 1e-1),
-    .measurement = damp::diag(square(1e-4), square(5e-3), square(1e-3), square(5e-3)),  // p 0.1 mm, v 5 mm/s, θ 1 mrad, ω 5 mrad/s
-    .disturbance = damp::diag(square(0.3), square(0.02)),                               // 0.3 N·m, 1.1° in a second
+    .Q = damp::diag(1e-6, 1e-2, 1e-6, 1e-1),
+    .R = damp::diag(square(1e-4), square(5e-3), square(1e-3), square(5e-3)),  // p 0.1 mm, v 5 mm/s, θ 1 mrad, ω 5 mrad/s
 };
 
 /// The OFLQG's and OFMPC's cost: the LQI's p, v and θ weights, R 3.2, and ω 0.05 rad/s to damp the
