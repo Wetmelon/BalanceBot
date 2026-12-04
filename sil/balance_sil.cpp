@@ -3,8 +3,10 @@
 //
 //   pio run -e sil -t exec
 
+#include <bit>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <limits>
@@ -69,7 +71,7 @@ struct Truth {
 struct Plant {
     Truth  t;
     double x = 0.0, v = 0.0, th = 0.0, w = 0.0, psi = 0.0, psi_rate = 0.0;
-    double wall = std::numeric_limits<double>::infinity();  // [m] an obstacle the axle stops against
+    double wall = std::numeric_limits<double>::max();  // [m] an obstacle the axle stops against (none: max, not ∞, under -ffast-math)
 
     struct Rates {
         double dx, dv, dth, dw, dpsi, dpsi_rate;
@@ -227,7 +229,7 @@ void scenario(const char* name, const Truth& truth) {
         peak_lean = std::fmax(peak_lean, std::fabs(s.plant.th));
     }
     check(s.out.mode == bot::Mode::Active && peak_lean < 20.0 * kDeg, "10 s against a wall: still up, lean [deg]", peak_lean / kDeg);
-    s.plant.wall = std::numeric_limits<double>::infinity();
+    s.plant.wall = std::numeric_limits<double>::max();
     peak_lean    = 0.0;
     for (int i = 0; i < 1000 && s.out.mode == bot::Mode::Active; ++i) {
         s.run(bot::kTs);
@@ -283,8 +285,10 @@ int main() {
 
     std::printf("readings that are not numbers\n");
     {
+        // A NaN from bits at run time: under -ffast-math a NaN constant is undefined, and clang folds it away.
+        volatile uint32_t      nan_bits = 0x7FC00000U;
         bot::Controller        c{};
-        const bot::Measurement nan_pos{.wheel_r = std::numeric_limits<float>::quiet_NaN()};
+        const bot::Measurement nan_pos{.wheel_r = std::bit_cast<float>(static_cast<uint32_t>(nan_bits))};
         bot::Output            o{};
         for (int i = 0; i < 300; ++i) {
             o = c.tick(nan_pos, {.imu = true, .drives = true}, {});

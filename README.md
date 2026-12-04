@@ -91,10 +91,12 @@ On a board on USB; `pio test -e <board>` runs every test for it, `-f <test>` one
 | [include/bot_can.hpp](include/bot_can.hpp), `can_*.hpp`, `ODriveEnums.h` | ODrive CAN simple protocol, heartbeat timeouts, per-board CAN driver calls |
 | [include/imu.hpp](include/imu.hpp) | BNO080: game rotation vector and raw gyro at 100 Hz |
 | [sil/balance_sil.cpp](sil/balance_sil.cpp) | nonlinear plant, scripted scenarios, robustness check |
+| [bench/bench_main.cpp](bench/bench_main.cpp) | `Controller::tick` timed on the C33, in a 16 KB task (`c33_bench`, `c33_bench_clang`) |
 | [docs/derivation.md](docs/derivation.md) | equations of motion, measurement map, design |
 | [include/damp_profile.hpp](include/damp_profile.hpp) | Damp backend: ETL, Damp math |
 | `lib/Arduino_CAN/` | the C33 core's CAN library, patched, and FSP's `r_canfd.c` with two fixes (above) |
 | `lib/Adafruit_CAN/` | Adafruit_CAN for the Feather, patched (above) |
 | `test/` | CAN tests on the boards (see "CAN tests on the boards") |
+| `clang.py` | the `*_clang` envs: clang compiles `src/`, `sil/` and `bench/` against GCC's newlib and libstdc++; GCC builds the rest and links |
 | `c33_upload.py` | C33 upload: a 1200 bps touch into the DFU bootloader first, since dfu-util's detach through the running sketch times out |
 | `lib/BNO080/` | SparkFun BNO080 library, vendored |
