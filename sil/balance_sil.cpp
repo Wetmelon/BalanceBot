@@ -40,7 +40,7 @@ bot::Nameplate corner(unsigned c, double spread) {
 /// periods), the gain the design's. The law reads x and the three torques it sent last:
 /// z = [x; τ₋₁ … τ₋₄; ξ], u = −K·[x; τ₋₁ … τ₋₃; ξ], ξ += −Ts·p.
 double delayed_loop_radius(const bot::Nameplate& n, double delay) {
-    const auto         d = damp::discretize(bot::pitch_plant(n), bot::kTs, damp::InputDelay<4>{delay}).value();
+    const auto         d = damp::discretize(bot::pitch_plant(n), bot::kTs, damp::design::InputDelay<4>{delay}).value();
     const auto&        K = bot::kPitchLQI.K;  // [x, τ₋₁, τ₋₂, τ₋₃, ξ]
     damp::Matrix<9, 9> L{};
     for (size_t i = 0; i < 8; ++i) {

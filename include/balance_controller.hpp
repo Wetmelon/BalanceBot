@@ -3,11 +3,8 @@
 
 #pragma once
 
-#include <bit>
-#include <cstdint>
-
 #include "balance_design.hpp"
-#include "damp/controllers/lqi.hpp"
+#include "damp/controllers/law.hpp"
 #include "damp/filters/lowpass.hpp"
 #include "damp/math/geometry.hpp"
 #include "damp/math/math.hpp"
@@ -43,10 +40,10 @@ struct Measurement {
 };
 
 /// No NaN or inf in any reading: a drive with no position sends NaN, and the law turns it into full
-/// torque. Checked on the bits because -ffast-math folds isnan away.
+/// torque. damp::isfinite tests the bits, which -ffast-math can't fold away.
 [[nodiscard]] constexpr bool finite(const Measurement& m) {
     for (const float v : {m.pitch, m.pitch_rate, m.wheel_r, m.wheel_l, m.wheel_rate_r, m.wheel_rate_l}) {
-        if ((std::bit_cast<uint32_t>(v) & 0x7F800000U) == 0x7F800000U) {
+        if (!damp::isfinite(v)) {
             return false;
         }
     }
@@ -102,8 +99,7 @@ class Balancer {
         psi_ref_             = damp::clamp(psi_ref_ + yaw_rate * Ts, psi - kYawLeash, psi + kYawLeash);
 
 #if BOT_PITCH_LAW == 1
-        pitch_.update({p - p0_, v, m.pitch, m.pitch_rate});
-        const float tau = pitch_.control(0.0f, {p_ref_ - p0_, speed, 0.0f, 0.0f}, {})(0);
+        const float tau = pitch_.step(0.0f, {p_ref_ - p0_, speed, 0.0f, 0.0f}, {}, {p - p0_, v, m.pitch, m.pitch_rate});
 #elif BOT_PITCH_LAW == 2
         // As the OFLQG, in one step: the readings from where it engaged, the planned point the
         // feedforward. Its speed limit is absolute, so it moves with the command.
@@ -111,13 +107,11 @@ class Balancer {
         lim.output.lower(0) = speed - (float)(kSpeedMargin);
         lim.output.upper(0) = speed + (float)(kSpeedMargin);
         static_cast<void>(pitch_.set_limits(lim));  // finite, lower below upper: taken
-        const float tau = pitch_.step(0.0f, {p_ref_ - p0_, speed, 0.0f, 0.0f}, {}, {p - p0_, v, m.pitch, m.pitch_rate})(0);
+        const float tau = pitch_.step(0.0f, {p_ref_ - p0_, speed, 0.0f, 0.0f}, {}, {p - p0_, v, m.pitch, m.pitch_rate});
 #else
-        pitch_.update({p, v, m.pitch, m.pitch_rate});
-        const float tau = pitch_.control(p_ref_, {p_ref_, speed, 0.0f, 0.0f}, {})(0);
+        const float tau = pitch_.step(p_ref_, {p_ref_, speed, 0.0f, 0.0f}, {}, {p, v, m.pitch, m.pitch_rate});
 #endif
-        yaw_.update({psi, psi_rate});
-        const float dtau = yaw_.control(psi_ref_, {psi_ref_, yaw_rate}, {})(0);
+        const float dtau = yaw_.step(psi_ref_, {psi_ref_, yaw_rate}, {}, {psi, psi_rate});
 
         // Balance first: pitch takes what it needs, clamped by its own law to both wheels' limit, and
         // steering gets what is left on each wheel.
@@ -125,11 +119,7 @@ class Balancer {
         const float     dtau_max = tau_max - damp::abs(tau);
         const float     dtau_sat = damp::clamp(dtau, -dtau_max, dtau_max);
 
-        yaw_.back_calculate(dtau_sat);
-#if BOT_PITCH_LAW != 2
-        pitch_.predict();  // the OFMPC's step predicted first
-#endif
-        yaw_.predict();
+        yaw_.back_calculate(dtau_sat);  // the torque the next step's predict() carries
 
         return {.right = 0.5f * (tau + dtau_sat), .left = 0.5f * (tau - dtau_sat)};
     }
